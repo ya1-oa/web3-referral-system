@@ -120,7 +120,7 @@ struct User {
 | `users[address]` | User struct by address |
 | `referrals[address]` | Array of direct referee addresses |
 
-**Why separate storage?** Upgrading business logic in `Referral.sol` only requires calling `referralStorage.transferOwnership(newReferral)` — no data migration needed.
+**Why separate storage?** Upgrading business logic in `Referral.sol` needs no data migration. Deploy the new `Referral`, call `migrateStorage(newReferral)` on the old one, then call `setReferralStorage()` on the new one and `setReferralContract()` on the NFT. Members must approve token spending for the new contract. Versions deployed before `migrateStorage()` existed cannot hand over their storage.
 
 ---
 
@@ -186,11 +186,11 @@ User calls register(referrerAddress)
 User calls subscribe(userAddress)
   → checks NFT ownership
   → transferFrom(user, contract, subscriptionAmount)
-  → SubscriptionNFT.renewSubscription(tokenId)
+  → SubscriptionNFT.renewSubscription(tokenId, user)
   → processReferralRewards(user, subscriptionAmount)
 ```
 
-**Important:** The caller of `subscribe()` does not have to be the user themselves — this allows renewal to be triggered by a backend cron or keeper bot on behalf of a user who has pre-approved the token spend.
+**Important:** Members can renew themselves at any time. A backend cron or keeper bot can renew for a member who pre-approved the token spend, but only if the owner approved it with `setKeeper(address, true)` and only after the membership has expired.
 
 **Batch query (used by dashboard):**
 
@@ -351,8 +351,9 @@ npx hardhat run scripts/deploy-referral.ts --network <network>
 **Post-deployment wiring (required before any user can register):**
 
 ```solidity
-// 1. Connect storage to referral contract (transfers ownership of storage to Referral)
+// 1. Connect storage, then make Referral its owner so it can write to it
 referral.setReferralStorage(referralStorageAddress);
+referralStorage.transferOwnership(referralContractAddress);
 
 // 2. Tell the NFT contract which address is allowed to mint/renew
 nft.setReferralContract(referralContractAddress);
@@ -429,7 +430,7 @@ if (!nftData?.isSubscribed) return <Navigate to="/subscribe" />;
 - **Admin key management:** `TradingUpdates` uses a simple `admins` mapping. In production, replace with `AccessControl` from OpenZeppelin for role granularity and revocation safety.
 - **NFT transfer:** `SubscriptionNFT` does not override ERC-721 transfer functions — NFTs can be transferred between wallets. If you want soulbound behavior, override `_update()` to revert on transfers to non-zero addresses.
 - **Reward pool solvency:** The `Referral` contract pays rewards from its own ERC-20 balance. If the balance is insufficient, `transfer()` will revert and the entire `register()`/`subscribe()` call reverts. Monitor contract balance before high-volume campaigns.
-- **Authorization on `subscribe()`:** Anyone can call `subscribe(userAddress)` as long as the token allowance and balance conditions are met by `user`. This is intentional for keeper/bot automation but may not match all use cases — add an `msg.sender == user || isKeeper[msg.sender]` guard if needed.
+- **Authorization on `subscribe()`:** Only the member or an owner-approved keeper can renew. Keepers can renew only after expiry, so a member cannot be charged twice for one period.
 
 ---
 
