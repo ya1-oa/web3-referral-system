@@ -9,7 +9,7 @@ import "@openzeppelin/contracts/utils/Strings.sol";
 
 interface ISubcriptionNFT is IERC721 {
     function mint(address to) external returns (uint256);
-    function renewSubscription(uint256 tokenId) external;
+    function renewSubscription(uint256 tokenId, address user) external;
     function timeUntilExpired(uint256 tokenId) external view returns (uint256);
 }
 
@@ -27,6 +27,7 @@ interface IReferralStorage {
     function getUser(address userAddress) external view returns (User memory);
     function addReferral(address referrer, address referee) external;
     function getReferrals(address referrer) external view returns (address[] memory);
+    function transferOwnership(address newOwner) external;
 }
 
 contract Referral is Ownable, ReentrancyGuard {
@@ -43,6 +44,7 @@ contract Referral is Ownable, ReentrancyGuard {
     
     address payout;
     bool public storageConnected = false;
+    mapping(address => bool) public isKeeper; // renewal bots approved by the owner
 
     event UserRegistered(address indexed user, address indexed referrer);
     event ReferralRewardPaid(address indexed user, address indexed referrer, uint256 amount, uint256 level);
@@ -50,6 +52,8 @@ contract Referral is Ownable, ReentrancyGuard {
     event UserDeactivated(address indexed user, uint256 indexed tokenId);
     event Payout(address payout, uint256 balance);
     event ReferralStorageConnected(address storageContract);
+    event ReferralStorageMigrated(address indexed storageContract, address indexed newOwner);
+    event KeeperUpdated(address indexed keeper, bool allowed);
     
     constructor(address _rewardToken, address _subscriptionNFT) Ownable(msg.sender) {
         rewardToken = IERC20(_rewardToken);
@@ -61,6 +65,20 @@ contract Referral is Ownable, ReentrancyGuard {
         referralStorage = IReferralStorage(_referralStorage);
         storageConnected = true;
         emit ReferralStorageConnected(_referralStorage);
+    }
+    
+    /// Hands the storage contract to a new Referral version. This contract stops working afterwards.
+    function migrateStorage(address newReferral) external onlyOwner {
+        require(storageConnected, "Storage not connected");
+        require(newReferral.code.length > 0, "New owner is not a contract");
+        storageConnected = false;
+        emit ReferralStorageMigrated(address(referralStorage), newReferral);
+        referralStorage.transferOwnership(newReferral);
+    }
+
+    function setKeeper(address keeper, bool allowed) external onlyOwner {
+        isKeeper[keeper] = allowed;
+        emit KeeperUpdated(keeper, allowed);
     }
     
     function register(address referrer) external nonReentrant {
@@ -106,6 +124,13 @@ contract Referral is Ownable, ReentrancyGuard {
         require(tokenId != 0, "No NFT found");
         require(subscriptionNFT.ownerOf(tokenId) == user, "Not NFT owner");
         
+        // Members can renew any time. Keepers can renew only once the membership has expired,
+        // so a pre-approved member can never be charged twice for the same period.
+        if (msg.sender != user) {
+            require(isKeeper[msg.sender], "Not authorized to renew");
+            require(subscriptionNFT.timeUntilExpired(tokenId) == 0, "Subscription still active");
+        }
+        
         // Check token allowance first
         uint256 allowance = rewardToken.allowance(user, address(this));
         require(allowance >= subscriptionAmount, "Insufficient token allowance");
@@ -119,7 +144,7 @@ contract Referral is Ownable, ReentrancyGuard {
             "Token transfer failed");
         
         // Then renew subscription
-        try subscriptionNFT.renewSubscription(tokenId) {
+        try subscriptionNFT.renewSubscription(tokenId, user) {
             userData.isSubscribed = true;
             referralStorage.setUser(user, userData);
             processReferralRewards(user, subscriptionAmount);

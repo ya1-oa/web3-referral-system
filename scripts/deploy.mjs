@@ -32,15 +32,24 @@ async function main() {
   await existingSubscriptionNFT.setExpiredBaseURI("https://gateway.pinata.cloud/ipfs/QmUCGFHX4jdkiFpFMQoh8y6ugt9eY4uRsiLRx3i8A62efu");
 
   //console.log("Using existing SubscriptionNFT at:", SUBCRIPTION_NFT_ADDRESS);
+  // The new Referral must own the storage contract, so stop here if it cannot take over
+  const [deployer] = await hre.ethers.getSigners();
+  const referralStorage = await hre.ethers.getContractAt("ReferralStorage", STORAGE_ADDRESS);
+  const storageOwner = await referralStorage.owner();
+  if (storageOwner !== deployer.address) {
+    throw new Error(`Storage is owned by ${storageOwner}, not the deployer. If that is an older Referral with migrateStorage(), deploy the new Referral and call migrateStorage() on the old one. Otherwise deploy a new ReferralStorage.`);
+  }
+
   // Deploy only MultiLevelReferral
   const Referral = await hre.ethers.getContractFactory("Referral");
   const referral = await Referral.deploy(EXISTING_TOKEN_ADDRESS, SUBCRIPTION_NFT_ADDRESS);
   await referral.waitForDeployment();
   const referralAddress = await referral.getAddress();
   console.log("Referral deployed to: ", referralAddress);
-  await existingSubscriptionNFT.setReferralContract(referralAddress);
+  await (await existingSubscriptionNFT.setReferralContract(referralAddress)).wait();
   const referralLive = await hre.ethers.getContractAt("Referral", referralAddress);
-  await referralLive.setReferralStorage(STORAGE_ADDRESS);
+  await (await referralLive.setReferralStorage(STORAGE_ADDRESS)).wait();
+  await (await referralStorage.transferOwnership(referralAddress)).wait();
   // Log verification info
   console.log("\nVerify with: ");
   console.log(`npx hardhat verify --network polygon_amoy ${referralAddress} ${EXISTING_TOKEN_ADDRESS} ${SUBCRIPTION_NFT_ADDRESS} ${STORAGE_ADDRESS}`);
