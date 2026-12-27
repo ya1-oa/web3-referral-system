@@ -1,36 +1,21 @@
 require("@nomicfoundation/hardhat-toolbox");
-require("@nomicfoundation/hardhat-ignition");
-require("@nomicfoundation/hardhat-verify");
-require('dotenv').config();
+require("dotenv").config();
 
 /** @type import('hardhat/config').HardhatUserConfig */
 module.exports = {
-  defaultNetwork: "polygon",
+  // Tests and local runs never touch a real network. Name one to deploy: --network polygon
+  defaultNetwork: "hardhat",
   networks: {
-    hardhat: {
-    },
+    localhost: { url: "http://127.0.0.1:8545" },
     polygon: {
-      url: "https://polygon.llamarpc.com",
+      url: process.env.POLYGON_RPC_URL || "https://polygon-bor-rpc.publicnode.com",
+      chainId: 137,
       accounts: process.env.POLYGON_PRIVATE_KEY ? [process.env.POLYGON_PRIVATE_KEY] : [],
-      gasPrice: 2000000000,
-    }
+    },
   },
-  etherscan: {
-    apiKey: process.env.POLYGONSCAN_API_KEY
-  },
+  etherscan: { apiKey: process.env.POLYGONSCAN_API_KEY },
   solidity: {
     version: "0.8.28",
-    settings: {
-      optimizer: {
-        enabled: true,
-        runs: 200
-      }
-    }
+    settings: { optimizer: { enabled: true, runs: 200 } },
   },
-  paths: {
-    sources: "./contracts",
-    tests: "./test",
-    cache: "./cache",
-    artifacts: "./artifacts"
-  }
 };

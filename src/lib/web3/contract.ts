@@ -1,55 +1,47 @@
-declare global {
-  interface Window {
-    ethereum: any;
-  }
+import { createPublicClient, createWalletClient, custom, http, numberToHex } from 'viem';
+import { CHAIN, REWARD_TOKEN_ADDRESS, RPC_URL } from './config';
+
+export const publicClient = createPublicClient({ chain: CHAIN, transport: http(RPC_URL) });
+
+export function getProvider() {
+  if (!window.ethereum) throw new Error('No wallet found in this browser.');
+  return window.ethereum;
 }
-
-import { createPublicClient, http, createWalletClient, custom } from 'viem';
-import { polygon } from 'viem/chains';
-import { RPC_URL } from './config';
-///import { contractABI } from './abi';
-export async function switchToPolygon() {
-  if (!window.ethereum) throw new Error('No Web3 provider found');
-
-  try {
-    // Try to switch to Polygon Amoy
-    await window.ethereum.request({
-      method: 'wallet_switchEthereumChain',
-      params: [{ chainId: `0x${polygon.id.toString(16)}` }],
-    });
-  } catch (switchError: any) {
-    // Chain hasn't been added yet
-    if (switchError.code === 4902) {
-      await window.ethereum.request({
-        method: 'wallet_addEthereumChain',
-        params: [{
-          chainId: `0x${polygon.id.toString(16)}`,
-          chainName: 'Polygon',
-          nativeCurrency: {
-            name: 'POL',
-            symbol: 'POL',
-            decimals: 18
-          },
-          rpcUrls: [RPC_URL],
-          blockExplorerUrls: ['https://polygonscan.com/']
-        }],
-      });
-    } else {
-      throw switchError;
-    }
-  }
-}
-
-export const publicClient = createPublicClient({
-  chain: polygon,
-  transport: http(RPC_URL)
-});
 
 export function getWalletClient() {
-  if (!window.ethereum) throw new Error('No Web3 provider found');
-  
-  return createWalletClient({
-    chain: polygon,
-    transport: custom(window.ethereum)
+  return createWalletClient({ chain: CHAIN, transport: custom(getProvider()) });
+}
+
+/** Puts the wallet on the right network, adding the network first if the wallet has never seen it. */
+export async function switchChain() {
+  const provider = getProvider();
+  const chainId = numberToHex(CHAIN.id);
+  try {
+    await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId }] });
+  } catch (error) {
+    if ((error as { code?: number }).code !== 4902) throw error;
+    await provider.request({
+      method: 'wallet_addEthereumChain',
+      params: [{
+        chainId,
+        chainName: CHAIN.name,
+        nativeCurrency: CHAIN.nativeCurrency,
+        rpcUrls: [RPC_URL],
+        blockExplorerUrls: CHAIN.blockExplorers ? [CHAIN.blockExplorers.default.url] : undefined,
+      }],
+    });
+  }
+}
+
+export async function connect() {
+  const [address] = await getWalletClient().requestAddresses();
+  await switchChain();
+  return address;
+}
+
+export function addTokenToWallet() {
+  return getProvider().request({
+    method: 'wallet_watchAsset',
+    params: { type: 'ERC20', options: { address: REWARD_TOKEN_ADDRESS, symbol: 'REF', decimals: 18 } },
   });
 }

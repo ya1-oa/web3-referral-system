@@ -1,83 +1,59 @@
-// ModulesContext.tsx - Create a context to share module data across components
-import React, { createContext, useState, useContext, ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import type { Module } from './modulesData';
 
-interface Lesson {
-  id: string;
-  title: string;
-  duration: string;
-  videoUrl: string;
-  completed: boolean;
-}
-
-interface Module {
-  id: string;
-  title: string;
-  description: string;
-  icon: React.ReactNode;
-  level: string;
-  duration: string;
-  tier: 'basic' | 'advanced' | 'pro';
-  lessons: Lesson[];
+interface CourseModule extends Module {
+  /** Share of lessons finished, 0 to 100. */
+  progress: number;
   locked: boolean;
-  progress?: number;
 }
 
 interface ModulesContextType {
-  modules: Module[];
-  updateLessonStatus: (moduleId: string, lessonId: string, completed: boolean) => void;
-  calculateModuleProgress: (moduleId: string) => number;
+  modules: CourseModule[];
+  finishLesson: (moduleId: string, lessonId: string) => void;
 }
 
 const ModulesContext = createContext<ModulesContextType | undefined>(undefined);
+const KEY = 'finished-lessons';
 
-export const ModulesProvider: React.FC<{ children: ReactNode, initialModules: Module[] }> = ({ 
-  children, 
-  initialModules 
-}) => {
-  const [modules, setModules] = useState<Module[]>(initialModules);
+function saved(): string[] {
+  try {
+    const list: unknown = JSON.parse(localStorage.getItem(KEY) ?? '[]');
+    return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
 
-  const calculateModuleProgress = (moduleId: string): number => {
-    const module = modules.find(m => m.id === moduleId);
-    if (!module || module.lessons.length === 0) return 0;
-    
-    const completedLessons = module.lessons.filter(lesson => lesson.completed).length;
-    return Math.round((completedLessons / module.lessons.length) * 100);
-  };
+/** Finished lessons are kept in this browser. Courses above the basic tier open while a membership is live. */
+export function ModulesProvider({ children, initialModules, member }: { children: ReactNode; initialModules: Module[]; member: boolean }) {
+  const [finished, setFinished] = useState(saved);
 
-  const updateLessonStatus = (moduleId: string, lessonId: string, completed: boolean) => {
-    setModules(prevModules => {
-      return prevModules.map(module => {
-        if (module.id === moduleId) {
-          const updatedLessons = module.lessons.map(lesson => 
-            lesson.id === lessonId ? { ...lesson, completed } : lesson
-          );
-          
-          // Calculate new progress
-          const completedCount = updatedLessons.filter(l => l.completed).length;
-          const progress = Math.round((completedCount / updatedLessons.length) * 100);
-          
-          return {
-            ...module,
-            lessons: updatedLessons,
-            progress
-          };
-        }
-        return module;
-      });
-    });
-  };
+  useEffect(() => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(finished));
+    } catch {
+      // Private windows can refuse storage. Progress then lasts until the tab closes.
+    }
+  }, [finished]);
 
-  return (
-    <ModulesContext.Provider value={{ modules, updateLessonStatus, calculateModuleProgress }}>
-      {children}
-    </ModulesContext.Provider>
-  );
-};
+  const modules = initialModules.map((module) => {
+    const lessons = module.lessons.map((lesson) => ({ ...lesson, completed: finished.includes(`${module.id}/${lesson.id}`) }));
+    return {
+      ...module,
+      lessons,
+      progress: Math.round((lessons.filter((lesson) => lesson.completed).length / lessons.length) * 100),
+      locked: module.tier !== 'basic' && !member,
+    };
+  });
+
+  const finishLesson = (moduleId: string, lessonId: string) =>
+    setFinished((list) => [...new Set([...list, `${moduleId}/${lessonId}`])]);
+
+  return <ModulesContext.Provider value={{ modules, finishLesson }}>{children}</ModulesContext.Provider>;
+}
 
 export const useModules = () => {
   const context = useContext(ModulesContext);
-  if (context === undefined) {
-    throw new Error('useModules must be used within a ModulesProvider');
-  }
+  if (context === undefined) throw new Error('useModules must be used within a ModulesProvider');
   return context;
 };

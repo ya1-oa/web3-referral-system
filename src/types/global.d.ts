@@ -1,8 +1,7 @@
-interface Window {
-  ethereum: any;
-}
+import type { EIP1193Provider } from 'viem';
 
-declare module '*.json' {
-  const value: any;
-  export default value;
-} 
+declare global {
+  interface Window {
+    ethereum?: EIP1193Provider;
+  }
+}

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.19;
+pragma solidity ^0.8.20;
 
-contract TradingUpdates {
-    // Enums
+import "@openzeppelin/contracts/access/AccessControl.sol";
+
+/// Trade posts that nobody can edit or delete later. Admins choose the editors, and editors write.
+contract TradingUpdates is AccessControl {
     enum UpdateType { BUY, SELL, UPDATE }
-    
-    // Structs
+
     struct TradingPost {
         uint256 id;
         UpdateType updateType;
@@ -13,47 +14,26 @@ contract TradingUpdates {
         string description;
         uint256 timestamp;
         string asset;
-        uint256 price;      // Stored as price * 10^18 for precision
-        int256 change;      // Stored as change * 10^18 for precision
+        uint256 price; // price * 10^18
+        int256 change; // change * 10^18
         bool isPositive;
         address author;
     }
-    
-    // State variables
-    mapping(uint256 => TradingPost) private posts;
-    uint256 private nextPostId;
-    mapping(address => bool) private admins;
-    mapping(uint256 => mapping(uint256 => uint256)) private timeIndexedPosts; // timestamp => index => postId
-    mapping(string => mapping(uint256 => uint256)) private assetIndexedPosts;  // asset => index => postId
-    
-    // Events
+
+    bytes32 public constant EDITOR_ROLE = keccak256("EDITOR_ROLE");
+    uint256 public constant MAX_PAGE = 100;
+
+    TradingPost[] private _posts; // post `id` is at index id - 1
+    mapping(string => uint256[]) private _byAsset;
+    mapping(uint256 => uint256[]) private _byDay;
+
     event PostCreated(uint256 indexed postId, address indexed author, string asset);
-    event PostUpdated(uint256 indexed postId);
-    event PostDeleted(uint256 indexed postId);
-    
-    // Modifiers
-    modifier onlyAdmin() {
-        require(admins[msg.sender], "Not authorized");
-        _;
-    }
-    
-    // Constructor
+
     constructor() {
-        admins[msg.sender] = true;
-        nextPostId = 1;
+        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(EDITOR_ROLE, msg.sender);
     }
-    
-    // Admin functions
-    function addAdmin(address admin) external onlyAdmin {
-        admins[admin] = true;
-    }
-    
-    function removeAdmin(address admin) external onlyAdmin {
-        require(msg.sender != admin, "Cannot remove self");
-        admins[admin] = false;
-    }
-    
-    // Core functions
+
     function createPost(
         UpdateType updateType,
         string memory title,
@@ -62,10 +42,9 @@ contract TradingUpdates {
         uint256 price,
         int256 change,
         bool isPositive
-    ) external onlyAdmin returns (uint256) {
-        uint256 postId = nextPostId++;
-        
-        posts[postId] = TradingPost({
+    ) external onlyRole(EDITOR_ROLE) returns (uint256 postId) {
+        postId = _posts.length + 1;
+        _posts.push(TradingPost({
             id: postId,
             updateType: updateType,
             title: title,
@@ -76,89 +55,63 @@ contract TradingUpdates {
             change: change,
             isPositive: isPositive,
             author: msg.sender
-        });
-        
-        // Index the post
-        indexPost(postId, posts[postId]);
-        
+        }));
+        _byAsset[asset].push(postId);
+        _byDay[block.timestamp / 1 days].push(postId);
         emit PostCreated(postId, msg.sender, asset);
-        return postId;
     }
-    
-    // Indexing helper
-    function indexPost(uint256 postId, TradingPost storage post) private {
-        uint256 timeIndex = getTimeIndex(post.timestamp);
-        uint256 assetIndex = getAssetIndex(post.asset);
-        
-        timeIndexedPosts[timeIndex][getNextTimeSlotIndex(timeIndex)] = postId;
-        assetIndexedPosts[post.asset][assetIndex] = postId;
-    }
-    
-    // Query functions
+
     function getPost(uint256 postId) external view returns (TradingPost memory) {
-        require(posts[postId].timestamp != 0, "Post does not exist");
-        return posts[postId];
+        require(postId > 0 && postId <= _posts.length, "Post does not exist");
+        return _posts[postId - 1];
     }
-    
-    function getLatestPosts(uint256 limit, uint256 offset) 
-        external 
-        view 
-        returns (TradingPost[] memory) 
-    {
-        require(limit <= 100, "Max 100 posts per query");
-        TradingPost[] memory result = new TradingPost[](limit);
-        
-        uint256 count = 0;
-        uint256 current = nextPostId - 1 - offset;
-        
-        while (count < limit && current > 0) {
-            if (posts[current].timestamp != 0) {
-                result[count] = posts[current];
-                count++;
-            }
-            current--;
+
+    function postCount() external view returns (uint256) {
+        return _posts.length;
+    }
+
+    function assetPostCount(string memory asset) external view returns (uint256) {
+        return _byAsset[asset].length;
+    }
+
+    /// Every page below is newest first, and only as long as the posts that exist.
+    function getLatestPosts(uint256 limit, uint256 offset) external view returns (TradingPost[] memory page) {
+        uint256 size = _pageSize(_posts.length, limit, offset);
+        page = new TradingPost[](size);
+        for (uint256 i = 0; i < size; i++) {
+            page[i] = _posts[_posts.length - 1 - offset - i];
         }
-        
-        return result;
     }
-    
+
     function getPostsByAsset(string memory asset, uint256 limit, uint256 offset)
         external
         view
         returns (TradingPost[] memory)
     {
-        require(limit <= 100, "Max 100 posts per query");
-        TradingPost[] memory result = new TradingPost[](limit);
-        
-        uint256 count = 0;
-        uint256 index = offset;
-        
-        while (count < limit && assetIndexedPosts[asset][index] != 0) {
-            uint256 postId = assetIndexedPosts[asset][index];
-            if (posts[postId].timestamp != 0) {
-                result[count] = posts[postId];
-                count++;
-            }
-            index++;
+        return _page(_byAsset[asset], limit, offset);
+    }
+
+    /// `day` is the unix time divided by 86400.
+    function getPostsByDay(uint256 day, uint256 limit, uint256 offset) external view returns (TradingPost[] memory) {
+        return _page(_byDay[day], limit, offset);
+    }
+
+    function _page(uint256[] storage ids, uint256 limit, uint256 offset)
+        private
+        view
+        returns (TradingPost[] memory page)
+    {
+        uint256 size = _pageSize(ids.length, limit, offset);
+        page = new TradingPost[](size);
+        for (uint256 i = 0; i < size; i++) {
+            page[i] = _posts[ids[ids.length - 1 - offset - i] - 1];
         }
-        
-        return result;
     }
-    
-    // Helper functions
-    function getTimeIndex(uint256 timestamp) private pure returns (uint256) {
-        return timestamp / 86400; // Daily index
-    }
-    
-    function getAssetIndex(string memory asset) private view returns (uint256) {
-        return nextPostId - 1;
-    }
-    
-    function getNextTimeSlotIndex(uint256 timeIndex) private view returns (uint256) {
-        uint256 index = 0;
-        while (timeIndexedPosts[timeIndex][index] != 0) {
-            index++;
-        }
-        return index;
+
+    function _pageSize(uint256 total, uint256 limit, uint256 offset) private pure returns (uint256) {
+        require(limit <= MAX_PAGE, "Max 100 posts per query");
+        if (offset >= total) return 0;
+        uint256 left = total - offset;
+        return limit < left ? limit : left;
     }
 }

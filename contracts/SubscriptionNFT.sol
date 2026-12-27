@@ -1,103 +1,91 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.0;
+pragma solidity ^0.8.20;
 
 import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
-import "@openzeppelin/contracts/utils/Strings.sol";
 
+/// A membership card with an end date. It belongs to one wallet and cannot be sold or moved.
+/// The length of a membership lives here and nowhere else.
 contract SubscriptionNFT is ERC721, Ownable {
     uint256 private _tokenIdCounter;
-    mapping(uint256 => uint256) private _expiryTimes;
     address public referralContract;
 
-    constructor(address initialOwner) 
-    ERC721("SubsNFT", "SUB")
-    Ownable(initialOwner) 
-    {}
+    /// How long one payment lasts. Changing it affects payments from now on, not time already bought.
+    uint256 public subscriptionDuration = 30 days;
 
-
-    using Strings for uint256;
-
-    struct NFTDetails {
-        uint256 expirationTimeStamp;
-    }
-
-    mapping(uint256 => NFTDetails) public nftDetails;
+    /// When each membership ends, in unix seconds.
+    mapping(uint256 => uint256) public expiresAt;
 
     string private activeBaseURI;
     string private inactiveBaseURI;
-    
-    uint256 public constant SUB_DURATION = 3 minutes;
 
     event NFTMinted(uint256 indexed tokenId, address indexed to, uint256 expirationTime);
-    event NFTExpired(uint256 indexed tokenId);
     event NFTRenewed(uint256 indexed tokenId, uint256 newExpirationTime);
-    
+    event SubscriptionDurationUpdated(uint256 duration);
+    event ReferralContractUpdated(address indexed referralContract);
+
+    error NotTransferable();
+
+    modifier onlyReferral() {
+        require(msg.sender == referralContract, "Only referral contract");
+        _;
+    }
+
+    constructor(address initialOwner) ERC721("SubsNFT", "SUB") Ownable(initialOwner) {}
+
     function setReferralContract(address _referralContract) external onlyOwner {
         referralContract = _referralContract;
+        emit ReferralContractUpdated(_referralContract);
     }
 
-    function mint(address to) external returns (uint256) {
-        require(msg.sender == referralContract, "Only referral contract can mint");
+    function setSubscriptionDuration(uint256 duration) external {
+        require(msg.sender == referralContract || msg.sender == owner(), "Not authorized");
+        require(duration > 0, "Duration is zero");
+        subscriptionDuration = duration;
+        emit SubscriptionDurationUpdated(duration);
+    }
 
-        _tokenIdCounter++;
-        uint256 tokenId = _tokenIdCounter;
-        
+    function mint(address to) external onlyReferral returns (uint256 tokenId) {
+        tokenId = ++_tokenIdCounter;
         _mint(to, tokenId);
-
-        uint256 newExpirationTime = block.timestamp + SUB_DURATION;
-        nftDetails[tokenId] = NFTDetails(newExpirationTime);
-        emit NFTMinted(tokenId, to, block.timestamp + SUB_DURATION);
-
-        return tokenId;
+        expiresAt[tokenId] = block.timestamp + subscriptionDuration;
+        emit NFTMinted(tokenId, to, expiresAt[tokenId]);
     }
 
-    function timeUntilExpired(uint256 tokenId) external view returns (uint256) {
-        _ownerOf(tokenId);
-
-        NFTDetails memory details = nftDetails[tokenId];
-        if (block.timestamp >= details.expirationTimeStamp) {
-            return 0;
-        }
-
-        return details.expirationTimeStamp - block.timestamp;
-    }
-
-    function renewSubscription(uint256 tokenId, address user) external {
-        require(msg.sender == referralContract, "Only referral contract can renew");
+    /// Paying early adds time to what is left. Paying late starts again from today.
+    function renewSubscription(uint256 tokenId, address user) external onlyReferral returns (uint256 newExpiry) {
         require(ownerOf(tokenId) == user, "Not the NFT owner");
-        uint256 newExpirationTime = block.timestamp + SUB_DURATION;
-        nftDetails[tokenId] = NFTDetails(newExpirationTime);
-        emit NFTRenewed(tokenId, newExpirationTime);
+        uint256 end = expiresAt[tokenId];
+        newExpiry = (end > block.timestamp ? end : block.timestamp) + subscriptionDuration;
+        expiresAt[tokenId] = newExpiry;
+        emit NFTRenewed(tokenId, newExpiry);
+    }
+
+    /// Seconds left, or 0 when it has ended or was never minted.
+    function timeUntilExpired(uint256 tokenId) external view returns (uint256) {
+        uint256 end = expiresAt[tokenId];
+        return end > block.timestamp ? end - block.timestamp : 0;
     }
 
     function isActive(uint256 tokenId) public view returns (bool) {
-        // Will revert if token doesn't exist
-        _ownerOf(tokenId);
-        NFTDetails memory details = nftDetails[tokenId];
-        
-        return block.timestamp < details.expirationTimeStamp;
+        _requireOwned(tokenId);
+        return expiresAt[tokenId] > block.timestamp;
     }
-
-    //function batchSetActiveStatuses() {
-    //  
-    //}
 
     function tokenURI(uint256 tokenId) public view override returns (string memory) {
-        _ownerOf(tokenId);
-        
-        bool isCurrentlyActive = block.timestamp < nftDetails[tokenId].expirationTimeStamp;
-        string memory baseURI = isCurrentlyActive ? activeBaseURI : inactiveBaseURI;
-
-        return string(abi.encodePacked(baseURI));
+        return isActive(tokenId) ? activeBaseURI : inactiveBaseURI;
     }
-    
 
     function setActiveBaseURI(string memory _newBaseURI) public onlyOwner {
         activeBaseURI = _newBaseURI;
     }
-    
+
     function setExpiredBaseURI(string memory _newBaseURI) public onlyOwner {
         inactiveBaseURI = _newBaseURI;
+    }
+
+    function _update(address to, uint256 tokenId, address auth) internal override returns (address from) {
+        from = super._update(to, tokenId, auth);
+        if (from != address(0) && to != address(0)) revert NotTransferable();
     }
 }

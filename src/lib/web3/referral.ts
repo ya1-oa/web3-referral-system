@@ -1,325 +1,117 @@
-import { publicClient, getWalletClient } from './contract';
+import { formatEther, zeroAddress, type Address } from 'viem';
+import { contractABI, nftABI, tokenABI } from './abi';
 import { CONTRACT_ADDRESS, NFT_CONTRACT_ADDRESS, REWARD_TOKEN_ADDRESS } from './config';
-import { contractABI, tokenABI, nftABI } from './abi';
-const zeroAddress = '0x0000000000000000000000000000000000000000';
+import { getWalletClient, publicClient, switchChain } from './contract';
+import type { NetworkMember, ReferralInfo, UserStats } from './types';
 
-interface UserStats {
-  referrer: string;
-  referralCount: bigint;
-  totalRewards: bigint;
-  isRegistered: boolean;
-  isSubscribed: boolean;
-  tokenID: bigint;
+const referral = { address: CONTRACT_ADDRESS, abi: contractABI } as const;
+const token = { address: REWARD_TOKEN_ADDRESS, abi: tokenABI } as const;
+const nft = { address: NFT_CONTRACT_ADDRESS, abi: nftABI } as const;
+const PAGE = 100n;
+
+// ------------------------------------------------------------ reading
+
+export async function getUserStats(address: Address): Promise<UserStats> {
+  const [referrer, referralCount, totalRewards, isRegistered, isSubscribed, tokenID] =
+    await publicClient.readContract({ ...referral, functionName: 'getUserStats', args: [address] });
+  return { referrer, referralCount, totalRewards, isRegistered, isSubscribed, tokenID };
 }
 
-
-
-export async function registerUser(referrerAddress?: string) {
+async function getReferralTree(address: Address): Promise<ReferralInfo[]> {
+  const rows: { addr: Address; level: bigint; rewardsEarned: bigint }[] = [];
   try {
-    const walletClient = getWalletClient();
-    const [address] = await walletClient.getAddresses();
-
-    // Check token balance first
-    const balance = await publicClient.readContract({
-      address: REWARD_TOKEN_ADDRESS,
-      abi: tokenABI,
-      functionName: 'balanceOf',
-      args: [address],
-    }) as bigint;
-
-    if (balance < BigInt('100000000000000000000')) { // 100 tokens
-      return {
-        success: false,
-        error: new Error("Insufficient token balance. You need 100 REF tokens to register.")
-      };
+    for (let offset = 0n; ; offset += PAGE) {
+      const page = await publicClient.readContract({
+        ...referral, functionName: 'getReferralTreePage', args: [address, offset, PAGE],
+      });
+      rows.push(...page);
+      if (BigInt(page.length) < PAGE) break;
     }
-
-    // First approve tokens
-    const approveHash = await walletClient.writeContract({
-      address: REWARD_TOKEN_ADDRESS,
-      abi: tokenABI,
-      functionName: 'approve',
-      args: [CONTRACT_ADDRESS, BigInt('10000000000000000000000')], // 100 tokens to be safe
-      account: address,
-    });
-    await publicClient.waitForTransactionReceipt({ hash: approveHash });
-
-    // Validate that user isn't trying to refer themselves
-    if (referrerAddress && referrerAddress.toLowerCase() === address.toLowerCase()) {
-      return { 
-        success: false, 
-        error: new Error("You cannot refer yourself") 
-      };
-    }
-
-    const hash = await walletClient.writeContract({
-      address: CONTRACT_ADDRESS,
-      abi: contractABI,
-      functionName: 'register',
-      args: [referrerAddress || zeroAddress],
-      account: address,
-    });
-
-    const receipt = await publicClient.waitForTransactionReceipt({ hash });
-    return { success: true, hash: receipt.transactionHash };
-  } catch (error: any) {
-    console.error('Error in registerUser:', error);
-    
-    if (error.message.includes("insufficient")) {
-      return { 
-        success: false, 
-        error: new Error("Insufficient token balance. You need 100 REF tokens to register.") 
-      };
-    }
-    // Handle specific error messages
-    if (error.message.includes("already registered")) {
-      return { 
-        success: false, 
-        error: new Error("This address is already registered") 
-      };
-    }
-    if (error.message.includes("invalid referrer")) {
-      return { 
-        success: false, 
-        error: new Error("Invalid referrer address") 
-      };
-    }
-
-    return { 
-      success: false, 
-      error: new Error("Registration failed. Please try again.") 
-    };
-  }
-}
-
-
-export async function getUserStats(address: string) {
-  try {
-    const data = await publicClient.readContract({
-      address: CONTRACT_ADDRESS,
-      abi: contractABI,
-      functionName: 'getUserStats',
-      args: [address],
-    }) as [string, bigint, bigint, boolean, boolean, bigint];
-
-    return {
-      referrer: data[0],
-      referralCount: data[1],
-      totalRewards: data[2],
-      isRegistered: data[3],
-      isSubscribed: data[4],
-      tokenID: data[5],
-    };
-  } catch (error) {
-    console.error('Error in getUserStats:', error);
-    throw error;
-  }
-}
-
-
-export async function getUserReferrals(address: string) {
-  try {
-    const referrals = await publicClient.readContract({
-      address: CONTRACT_ADDRESS,
-      abi: contractABI,
-      functionName: 'getUserReferrals',
-      args: [address],
-    }) as UserStats[];
-
-
-    return referrals;
-
-  } catch (error) {
-    console.error('Error in getUserReferrals:', error);
-    throw error;
-  }
-}
-
-interface ReferralInfo {
-  addr: string;
-  level: number;
-  rewardsEarned: bigint;
-}
-
-
-export async function getReferralTree(address: string): Promise<ReferralInfo[]> {
-  try {
-    const data = await publicClient.readContract({
-      address: CONTRACT_ADDRESS,
-      abi: contractABI,
-      functionName: 'getReferralTree',
-      args: [address],
-    }) as ReferralInfo[];
-
-    console.log(data);
-
-    return data.map(tree => ({
-      addr: tree.addr,
-      level: Number(tree.level),
-      rewardsEarned: tree.rewardsEarned,
+  } catch {
+    // Contracts deployed before paging was added answer with the whole tree.
+    rows.splice(0, rows.length, ...await publicClient.readContract({
+      ...referral, functionName: 'getReferralTree', args: [address],
     }));
-  } catch (error) {
-    console.error('Error in getReferralTree:', error);
-    throw error;
+  }
+  return rows.map((r) => ({ addr: r.addr, level: Number(r.level), reward: r.rewardsEarned }));
+}
+
+/** Everyone below this address, with who invited them and whether they are a member today. */
+export async function getNetwork(address: Address): Promise<NetworkMember[]> {
+  const tree = await getReferralTree(address);
+  const stats: { referrer: Address; isSubscribed: boolean }[] = [];
+  for (let i = 0; i < tree.length; i += Number(PAGE)) {
+    const batch = tree.slice(i, i + Number(PAGE)).map((r) => r.addr);
+    stats.push(...await publicClient.readContract({ ...referral, functionName: 'batchGetUserStats', args: [batch] }));
+  }
+  return tree.map((r, i) => ({ ...r, invitedBy: stats[i].referrer, active: stats[i].isSubscribed }));
+}
+
+export async function getMembership(address: Address) {
+  const { tokenID, isSubscribed } = await getUserStats(address);
+  if (tokenID === 0n) return null;
+  const [secondsLeft, uri] = await Promise.all([
+    publicClient.readContract({ ...nft, functionName: 'timeUntilExpired', args: [tokenID] }),
+    publicClient.readContract({ ...nft, functionName: 'tokenURI', args: [tokenID] }),
+  ]);
+  return { secondsLeft, active: isSubscribed, uri };
+}
+
+/** The picture named in the membership's metadata, or null when the file cannot be reached. */
+export async function getArtwork(uri: string): Promise<string | null> {
+  try {
+    const metadata = await (await fetch(uri, { signal: AbortSignal.timeout(8000) })).json();
+    return typeof metadata.image === 'string' ? metadata.image : null;
+  } catch {
+    return null;
   }
 }
 
-export async function getNFTExpiryTime(address: string | null) {
-  const tokenId = await publicClient.readContract({
-    address: CONTRACT_ADDRESS,
-    abi: contractABI,
-    functionName: 'getUserStats',
-    args: [address],
-  }) as [string, bigint, bigint, boolean, boolean, bigint];
-  
-  const TOKENID = tokenId[5];
-  console.log(TOKENID);
-  try {
-    const data = await publicClient.readContract({
-      address: NFT_CONTRACT_ADDRESS,
-      abi: nftABI,
-      functionName: 'timeUntilExpired',
-      args: [TOKENID],
-    }) as bigint;
-    return data;
-  } catch (error) {
-    console.error('Error in getNFTExpiryTime:', error);
-    throw error;
-  }
+export const getPrices = async () => {
+  const [join, renew] = await Promise.all([
+    publicClient.readContract({ ...referral, functionName: 'registrationAmount' }),
+    publicClient.readContract({ ...referral, functionName: 'subscriptionAmount' }),
+  ]);
+  return { join, renew };
+};
+
+/** Calls back whenever someone joins or renews. Returns a function that stops it. */
+export function watchMembers(onChange: () => void) {
+  const watch = (eventName: 'UserRegistered' | 'SubscriptionRenewed') =>
+    publicClient.watchContractEvent({ ...referral, eventName, onLogs: onChange, onError: console.error });
+  const stops = [watch('UserRegistered'), watch('SubscriptionRenewed')];
+  return () => stops.forEach((stop) => stop());
 }
 
-export async function getNFTSubscriptionStatus(address: string | null) {
-  try {
-    const data = await publicClient.readContract({
-      address: CONTRACT_ADDRESS,
-      abi: contractABI,
-      functionName: 'checkSubscriptionStatus',
-      args: [address],
-    }) as boolean;
+// ------------------------------------------------------------ paying
 
-    return data;
-  } catch (error) {
-    console.error('Error in getNFTSubscriptionStatus:', error);
-    throw error;
+async function pay(amount: bigint, functionName: 'register' | 'subscribe', argument: (me: Address) => Address) {
+  await switchChain();
+  const wallet = getWalletClient();
+  const [account] = await wallet.getAddresses();
+  if (!account) throw new Error('Connect your wallet first.');
+
+  const balance = await publicClient.readContract({ ...token, functionName: 'balanceOf', args: [account] });
+  if (balance < amount) {
+    throw new Error(`This costs ${formatEther(amount)} REF and your wallet holds ${formatEther(balance)}.`);
   }
-}
-
-// call this on the NFT contract
-export async function getNFTTokenURI(address: string | null) {
-  try {
-    const tokenId = await publicClient.readContract({
-      address: CONTRACT_ADDRESS,
-      abi: contractABI,
-      functionName: 'getUserStats',
-      args: [address],
-    }) as [string, bigint, bigint, boolean, boolean, bigint];
-    
-    const TOKENID = tokenId[5];
-
-    const uri = await publicClient.readContract({
-      address: NFT_CONTRACT_ADDRESS,
-      abi: nftABI,
-      functionName: 'tokenURI',
-      args: [TOKENID],
-    }) as string;
-
-    // Fetch and parse metadata
-    const response = await fetch(uri);
-    const metadata = await response.json();
-    return metadata.image || uri; // Return image URL or fallback to URI
-
-  } catch (error) {
-    console.error('Error in getNFTTokenURI:', error);
-    throw error;
-  }
-}
-
-export async function renewSubscription() {
-  try {
-    const walletClient = await getWalletClient();
-    const [address] = await walletClient.getAddresses();
- 
-    // Check registration first
-    const stats = await getUserStats(address);
-    if (!stats.isRegistered) {
-      throw new Error("Must be registered first");
-    }
-
-    // Verify NFT ownership
-    const nftOwner = await publicClient.readContract({
-      address: NFT_CONTRACT_ADDRESS,
-      abi: nftABI,
-      functionName: 'ownerOf',
-      args: [stats.tokenID],
-    }) as string;
-    
-    if (nftOwner !== address) {
-      throw new Error("Must be owner of NFT");
-    }
-
-    // Check token balance and approve
-    const balance = await publicClient.readContract({
-      address: REWARD_TOKEN_ADDRESS,
-      abi: tokenABI,
-      functionName: 'balanceOf',
-      args: [address],
-    }) as bigint;
-
-    if (balance < BigInt('50000000000000000000')) {
-      throw new Error("Insufficient REF tokens. You need 50 tokens to renew.");
-    }
-
-    const approveHash = await walletClient.writeContract({
-      address: REWARD_TOKEN_ADDRESS,
-      abi: tokenABI,
-      functionName: 'approve',
-      args: [CONTRACT_ADDRESS, BigInt('50000000000000000000')],
-      account: address,
-    });
-
-    await publicClient.waitForTransactionReceipt({ hash: approveHash });
-
-    // Only call subscribe - it handles NFT renewal internally
-    const hash = await walletClient.writeContract({
-      address: CONTRACT_ADDRESS,
-      abi: contractABI,
-      functionName: 'subscribe',
-      args: [address],
-      account: address,
-    });
-
+  // Allow exactly this payment, never more.
+  const allowed = await publicClient.readContract({ ...token, functionName: 'allowance', args: [account, CONTRACT_ADDRESS] });
+  if (allowed < amount) {
+    const hash = await wallet.writeContract({ ...token, functionName: 'approve', args: [CONTRACT_ADDRESS, amount], account });
     await publicClient.waitForTransactionReceipt({ hash });
-
-    return { success: true };
-  } catch (error) {
-    console.error('Error in renewSubscription:', error);
-    throw error;
   }
+  // Ask the contract first, so a refusal shows its reason and costs no gas.
+  const { request } = await publicClient.simulateContract({
+    ...referral, functionName, args: [argument(account)], account,
+  });
+  const hash = await wallet.writeContract(request);
+  const receipt = await publicClient.waitForTransactionReceipt({ hash });
+  if (receipt.status !== 'success') throw new Error('The network rejected the payment. Nothing was charged.');
+  return hash;
 }
 
-export async function getAddress() {
-  const walletClient = getWalletClient();
-  const [address] = await walletClient.getAddresses();
- 
-  return address
+export const registerUser = async (invitedBy?: Address) =>
+  pay((await getPrices()).join, 'register', () => invitedBy ?? zeroAddress);
 
-}
-
-export async function getBatchUserStats(addresses: string[]) {
-  try {
-    // Call the contract's batch function
-    const stats = await publicClient.readContract({
-      address: CONTRACT_ADDRESS,
-      abi: contractABI,
-      functionName: 'batchGetUserStats',
-      args: [addresses],
-    }) as UserStats[];
-    console.log("batch referral hook: ", stats);
-    
-    return stats;
-    
-  } catch (error) {
-    console.error('Error in getBatchUserStats:', error);
-    throw error;
-  }
-}
+export const renewSubscription = async () => pay((await getPrices()).renew, 'subscribe', (me) => me);

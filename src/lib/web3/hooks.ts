@@ -1,201 +1,47 @@
-import { useState, useEffect, useCallback} from 'react';
-import { getUserStats, getUserReferrals, getReferralTree, getNFTTokenURI, getNFTSubscriptionStatus, getNFTExpiryTime, getBatchUserStats, getAddress } from './referral';
+import { useCallback, useEffect, useState } from 'react';
+import type { Address } from 'viem';
+import { getMembership, getNetwork, getUserStats, watchMembers } from './referral';
 
-interface UserStats {
-  referrer: string;
-  referralCount: bigint;
-  totalRewards: bigint;
-  isRegistered: boolean;
-  isSubscribed: boolean;
-  tokenID: bigint;
-}
+/** Loads something about an address, and loads it again whenever a member joins or renews. */
+function useOnChain<T>(address: Address | null, read: (address: Address) => Promise<T>) {
+  const [state, setState] = useState<{ address: Address | null; data: T | null; error: Error | null }>(
+    { address: null, data: null, error: null },
+  );
 
-interface ReferralInfo {
-  addr: string;
-  level:  number;
-  rewardsEarned: bigint;
-}
-
-
-export function useUserStats(address: string | null) {
-  const [stats, setStats] = useState<UserStats | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
-
-  // Fetch stats function
-  const fetchStats = useCallback(async () => {
-    if (!address) {
-      setLoading(false);
-      setStats(null);
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-
+  const refresh = useCallback(async () => {
+    if (!address) return;
     try {
-      const data = await getUserStats(address);
-      setStats(data);
-    } catch (err) {
-      setError(err as Error);
-      setStats(null);
-    } finally {
-      setLoading(false);
-    }
-  }, [address]);
-
-  // Fetch stats when address changes
-  useEffect(() => {
-    fetchStats();
-  }, [fetchStats]);
-
-
-  return { stats, loading, error };
-}
-export function useUserReferrals(address: string) {
-  const [referrals, setReferrals] = useState<UserStats[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
-
-  const fetchReferrals = useCallback(async () => {
-    if (!address) {
-      setLoading(false);
-      return;
-    }
-
-    try {
-      const data = await getUserReferrals(address);
-      setReferrals(data);
-    } catch (err) {
-      setError(err as Error);
-    } finally {
-      setLoading(false);
-    }
-  }, [address]);
-
-  useEffect(() => {
-    fetchReferrals();
-  }, [fetchReferrals]);
-
-  return { referrals, loading, error };
-}
-
-export function useReferralTree(address: string) {
-  const [tree, setTree] = useState<ReferralInfo[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
-
-  const fetchTree = useCallback(async () => {
-    if (!address) {
-      setLoading(false);
-      return;
-    }
-
-    try {
-      const data = await getReferralTree(address);
-      setTree(data);
-    } catch (err) {
-      setError(err as Error);
-    } finally {
-      setLoading(false);
-    }
-  }, [address]);
-
-  useEffect(() => {
-    fetchTree();
-  }, [fetchTree]);
-
-  return { tree, loading, error };
-}
-export function useSubscriptionNFT(address: string | null) {
-  const [nftData, setNftData] = useState<{
-    timeUntilExpiry: bigint;
-    isSubscribed: boolean;
-    tokenURI: string;
-  } | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
-
-  useEffect(() => {
-    if (!address) {
-      setLoading(false);
-      return;
-    }
-
-    async function fetchNFTData() {
-      try {
-        const [timeUntilExpiry, isSubscribed, tokenURI] = await Promise.all([
-          getNFTExpiryTime(address),
-          getNFTSubscriptionStatus(address),
-          getNFTTokenURI(address)
-        ]);
-
-        setNftData({
-          timeUntilExpiry,
-          isSubscribed,
-          tokenURI,
-        });
-      } catch (err) {
-        setError(err as Error);
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    fetchNFTData();
-
-  }, [address]);
-
-  return { nftData, loading, error };
-}
-
-
-
-export function useBatchUserStats(addresses: string[]) {
-  const [stats, setStats] = useState<UserStats[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
-
-  const fetchStats = useCallback(async () => {
-    try {
-      const [ data ] = await Promise.all([
-        getBatchUserStats(addresses)
-      ]);
-      console.log(data);
-      setStats(data);
+      const data = await read(address);
+      setState({ address, data, error: null });
     } catch (error) {
-      setError(error as Error);
-    } finally {
-      setLoading(false);
+      setState({ address, data: null, error: error as Error });
     }
-  }, [addresses]);
+  }, [address, read]);
 
   useEffect(() => {
-    fetchStats();
-  }, [fetchStats]);
+    if (!address) return;
+    let timer: ReturnType<typeof setTimeout>;
+    refresh();
+    // Several events can arrive in one block, so read once shortly after the last of them.
+    const stop = watchMembers(() => {
+      clearTimeout(timer);
+      timer = setTimeout(refresh, 250);
+    });
+    return () => {
+      clearTimeout(timer);
+      stop();
+    };
+  }, [address, refresh]);
 
-  return { stats, loading, error };
+  const current = state.address === address;
+  return {
+    data: current ? state.data : null,
+    error: current ? state.error : null,
+    loading: address !== null && !current,
+    refresh,
+  };
 }
 
-export function useGetAddress() {
-  const [addr, setAddr] = useState<string>();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
-  
-  const fetchAddr = useCallback(async () => {
-    try {
-      const [data] = await Promise.all([getAddress()]);
-      setAddr(data);
-    } catch (error) {
-      setError(error as Error);
-    } finally {
-      setLoading(false);
-    }
-  }, []); // Empty dependency array since this seems like a one-time fetch
-  
-  useEffect(() => {
-    fetchAddr();
-  }, [fetchAddr]);
-
-  return { addr, loading, error };
-}
+export const useUserStats = (address: Address | null) => useOnChain(address, getUserStats);
+export const useNetwork = (address: Address | null) => useOnChain(address, getNetwork);
+export const useMembership = (address: Address | null) => useOnChain(address, getMembership);

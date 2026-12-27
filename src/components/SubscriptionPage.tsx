@@ -1,105 +1,73 @@
-import { useState } from 'react';
-import {Navigate } from 'react-router-dom';
-import { TestTube,  } from 'lucide-react';
-import { useSubscriptionNFT } from '../lib/web3/hooks';
-import { renewSubscription } from '../lib/web3/referral';
+import { useEffect, useState } from 'react';
+import { Navigate } from 'react-router-dom';
+import { TestTube } from 'lucide-react';
+import type { Address } from 'viem';
+import { useMembership } from '../lib/web3/hooks';
+import { getArtwork, renewSubscription } from '../lib/web3/referral';
+import type { UserStats } from '../lib/web3/types';
+import { reason, timeLeft } from '../lib/web3/utils';
+import { Notice } from './Notice';
 
-interface UserStats {
-  referrer: string;
-  referralCount: bigint;
-  totalRewards: bigint;
-  isRegistered: boolean;
-  isSubscribed: boolean;
-  tokenID: bigint;
-}
-
-interface SubscriptionProps {
-  stats: UserStats | null;
-  address: string | null;
-}
-const SubscriptionPage = ({ stats, address}: SubscriptionProps) => {
-  if (!address) {
-    return <Navigate to="/" />;
-  }
-  const { nftData, loading } = useSubscriptionNFT(address);
-
+export function SubscriptionPage({ stats, address }: { stats: UserStats; address: Address }) {
+  const { data, loading, error, refresh } = useMembership(address);
   const [renewing, setRenewing] = useState(false);
+  const [image, setImage] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ text: string; bad: boolean } | null>(null);
 
-  const handleRenew = async () => {
+  // The picture comes from a file server and can be slow, so the rest of the page never waits for it.
+  const uri = data?.uri;
+  useEffect(() => {
+    let current = true;
+    if (uri) getArtwork(uri).then((src) => current && setImage(src));
+    return () => { current = false; };
+  }, [uri]);
+
+  if (!stats.isRegistered) return <Navigate to="/register" replace />;
+  if (loading) return <Notice>Reading your membership…</Notice>;
+  if (error || !data) return <Notice bad>Your membership could not be read. Check your connection and reload.</Notice>;
+
+  const renew = async () => {
     setRenewing(true);
+    setMessage(null);
     try {
       await renewSubscription();
-      window.location.reload();
-    } catch (err: any) {
-      console.error('Failed to renew:', err);
-      const errorMessage = err.message?.includes("reason: ") 
-        ? err.message.split("reason: ")[1].split('"')[0]
-        : "Unknown error occurred";
-      alert(`Renewal failed: ${errorMessage}`);
+      await refresh();
+      setMessage({ text: 'Renewed.', bad: false });
+    } catch (err) {
+      setMessage({ text: reason(err), bad: true });
     } finally {
       setRenewing(false);
     }
   };
 
-  if (loading && renewing) {
-    return  <div className="container mx-auto px-4 py-8">
-    <div className="text-center text-white">Loading...</div>
-  </div>
-  }
+  const row = 'flex items-center justify-between p-3 bg-[#0A1929] rounded-lg border border-cyan-900/30';
   return (
-    <div className="min-h-screen bg-[#0A1929] py-12 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-md mx-auto">
-        <div className="text-center mb-8">
-          <TestTube className="mx-auto h-12 w-12 text-cyan-400" />
-          <h2 className="mt-6 text-3xl font-bold text-white">
-            Research Lab Subscription
-          </h2>
+    <div className="py-12 px-4 max-w-md mx-auto">
+      <div className="text-center mb-8">
+        <TestTube className="mx-auto h-12 w-12 text-cyan-400" />
+        <h1 className="mt-6 text-3xl font-bold text-white">Your membership</h1>
+      </div>
+      <div className="bg-[#112A45] border border-cyan-900/50 rounded-xl p-6 shadow-xl space-y-4">
+        {image && (
+          <img src={image} alt="" className="w-48 h-48 mx-auto rounded-lg border-2 border-cyan-500/30" />
+        )}
+        <div className={row}>
+          <span className="text-gray-300">Status</span>
+          <span className={data.active ? 'text-green-400' : 'text-red-400'}>{data.active ? 'Active' : 'Ended'}</span>
         </div>
-
-        <div className="bg-[#112A45] border border-cyan-900/50 rounded-xl p-6 shadow-xl">
-          {!stats?.isRegistered ? (
-            <Navigate to="/register"/>
-          ) : (
-            <div className="space-y-6">
-              <div className="flex justify-center mb-6">
-                <img
-                  src={nftData?.tokenURI}
-                  alt="Membership NFT"
-                  className="w-48 h-48 rounded-lg border-2 border-cyan-500/30"
-                />
-              </div>
-              
-              <div className="space-y-4">
-                <div className="flex items-center justify-between p-3 bg-[#0A1929] rounded-lg border border-cyan-900/30">
-                  <span className="text-gray-300">Status</span>
-                  <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                    stats?.isSubscribed ? 'bg-green-500/10 text-green-400' : 'bg-red-500/10 text-red-400'
-                  }`}>
-                    {stats?.isSubscribed ? 'Active' : 'Expired'}
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between p-3 bg-[#0A1929] rounded-lg border border-cyan-900/30">
-                  <span className="text-gray-300">Expires in:</span>
-                  <span className="text-cyan-400">
-                  {Number(nftData?.timeUntilExpiry) / 86400} days
-                  </span>
-                </div>
-
-                <button
-                  disabled={stats?.isSubscribed}
-                  onClick={handleRenew}
-                  className="w-full flex justify-center py-3 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-cyan-500 hover:bg-cyan-400 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-cyan-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                >
-                  {stats?.isSubscribed ? 'Subscription Active' : 'Renew Subscription'}
-                </button>
-              </div>
-            </div>
-          )}
+        <div className={row}>
+          <span className="text-gray-300">Time left</span>
+          <span className="text-cyan-300">{timeLeft(data.secondsLeft)}</span>
         </div>
+        <button
+          disabled={renewing}
+          onClick={renew}
+          className="w-full py-3 px-4 rounded-lg text-sm font-medium text-white bg-cyan-600 hover:bg-cyan-500 focus:outline-none focus:ring-2 focus:ring-cyan-300 disabled:opacity-50"
+        >
+          {renewing ? 'Waiting for your wallet…' : data.active ? 'Add another period' : 'Renew'}
+        </button>
+        <p role="status" className={message?.bad ? 'text-red-300 text-sm' : 'text-green-300 text-sm'}>{message?.text}</p>
       </div>
     </div>
   );
-};
-
-export default SubscriptionPage;
+}

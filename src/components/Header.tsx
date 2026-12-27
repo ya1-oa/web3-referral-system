@@ -1,33 +1,23 @@
-import { Dispatch, SetStateAction } from 'react';
+import { BarChart2, BookOpen, TestTube, Users, Wallet } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
-import { TestTube, BookOpen, BarChart2, Users } from 'lucide-react';
-import { WalletConnect } from './WalletConnect';
+import type { Address } from 'viem';
 import { MobileMenu } from './MobileMenu';
-
-//interface UserStats {
-//  referrer: string;
-//  referralCount: bigint;
-//  totalRewards: bigint;
-//  isRegistered: boolean;
-//  isSubscribed: boolean;
-//  tokenID: bigint;
-//}
+import { WalletConnect } from './WalletConnect';
 
 interface HeaderProps {
-  onConnectIsAddress: Dispatch<SetStateAction<string | null>>;
-  currentAddress: string | null;  // Add this
+  address: Address | null;
+  onConnect: (address: Address | null) => void;
 }
 
-export function Header({ onConnectIsAddress, currentAddress }: HeaderProps) {
+const navigation = [
+  { name: 'Get a wallet', href: '/getwallet', icon: Wallet },
+  { name: 'Modules', href: '/modules', icon: BookOpen },
+  { name: 'Updates', href: '/updates', icon: BarChart2 },
+  { name: 'Your network', href: '/referrals', icon: Users },
+];
+
+export function Header({ address, onConnect }: HeaderProps) {
   const location = useLocation();
-  const isConnected = Boolean(currentAddress);
-  
-  const navigation = [
-    { name: 'Get A Web3 Wallet!', href: '/getwallet', icon: BookOpen, requiresSubscription: false },
-    { name: 'Modules', href: '/modules', icon: BookOpen, requiresSubscription: true },
-    { name: 'Updates', href: '/updates', icon: BarChart2, requiresSubscription: true},
-    { name: 'Users', href: '/users', icon: Users, requiresSubscription: true },
-  ];
 
   return (
 <header className="bg-[#112A45] border-b border-cyan-900/50">
@@ -51,27 +41,10 @@ export function Header({ onConnectIsAddress, currentAddress }: HeaderProps) {
               <Link
                 key={item.name}
                 to={item.href}
-                className={`
-                  ${location.pathname === item.href
-                    ? 'border-cyan-400 text-white'
-                    : 'border-transparent hover:border-gray-300 hover:text-gray-100'
-                  }
-                  ${
-                    item.requiresSubscription 
-                    ?
-                      !isConnected 
-                      ? 'pointer-events-none text-gray-300 opacity-50' 
-                      : 'text-gray-300'
-                    :
-                    'cursor-pointer text-green-300'
-                  }
-                  inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium
-                `}
-                onClick={(e) => {
-                  if (!isConnected) {
-                    e.preventDefault();
-                  }
-                }}
+                aria-current={location.pathname === item.href ? 'page' : undefined}
+                className={`inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium text-gray-200 hover:text-white ${
+                  location.pathname === item.href ? 'border-cyan-400' : 'border-transparent hover:border-gray-300'
+                }`}
               >
                 <Icon className="h-4 w-4 mr-2" />
                 {item.name}
@@ -82,9 +55,9 @@ export function Header({ onConnectIsAddress, currentAddress }: HeaderProps) {
 
         {/* Wallet Connect - Farthest Right */}
         <div className="flex items-center ml-8">
-          <WalletConnect onConnect={onConnectIsAddress} />
+          <WalletConnect address={address} onConnect={onConnect} />
           <div className="ml-4 sm:hidden">
-            <MobileMenu navigation={navigation} isConnected={isConnected} />
+            <MobileMenu navigation={navigation} />
           </div>
 
         </div>

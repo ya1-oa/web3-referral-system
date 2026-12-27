@@ -6,24 +6,21 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "lint": "eslint .",
     "preview": "vite preview",
-    "test:contracts": "hardhat test --network hardhat test/Referral.js"
+    "typecheck": "tsc -b",
+    "lint": "eslint .",
+    "test": "hardhat test",
+    "chain": "hardhat node",
+    "deploy:local": "hardhat run scripts/deploy.cjs --network localhost",
+    "deploy:polygon": "hardhat run scripts/deploy.cjs --network polygon",
+    "upload-art": "node scripts/upload-art.mjs"
   },
   "dependencies": {
-    "@headlessui/react": "^1.7.17",
-    "@heroicons/react": "^2.0.18",
-    "@openzeppelin/contracts": "^5.0.0",
-    "@pinata/sdk": "^2.1.0",
-    "fs": "^0.0.1-security",
-    "hardhat-ethers": "^1.0.1",
-    "lodash": "^4.17.21",
     "lucide-react": "^0.469.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^7.1.1",
-    "viem": "^2.22.2",
-    "web3": "^4.16.0"
+    "viem": "^2.22.2"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
@@ -32,7 +29,6 @@
     "@nomicfoundation/hardhat-toolbox": "^5.0.0",
     "@nomicfoundation/hardhat-verify": "^2.0.12",
     "@openzeppelin/contracts": "^5.1.0",
-    "@types/lodash": "^4.17.14",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",

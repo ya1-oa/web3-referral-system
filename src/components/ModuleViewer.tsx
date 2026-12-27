@@ -1,169 +1,67 @@
-import { useState, useEffect } from 'react';
-import VideoPlayer from './VideoPlayer';
-import ModuleProgress from './ModuleProgress';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useState } from 'react';
+import { Link, Navigate, useParams } from 'react-router-dom';
 import { useModules } from '../ModuleContext';
 
-//interface UserStats {
-//  referrer: string;
-//  referralCount: bigint;
-//  totalRewards: bigint;
-//  isRegistered: boolean;
-//  isSubscribed: boolean;
-//  tokenID: bigint;
-//}
-
-interface Lesson {
-  id: string;
-  title: string;
-  duration: string;
-  videoUrl: string;
-  completed: boolean;
-}
-
-//interface ModuleProps {
-//  stats: UserStats | null;
-//  address: string | null;
-//}
-
-interface Module {
-  id: string;
-  title: string;
-  description: string;
-  icon: React.ReactNode;
-  level: string;
-  duration: string;
-  tier: 'basic' | 'advanced' | 'pro';
-  lessons: Lesson[];
-  locked: boolean;
-  progress?: number;
-}
-
-function ModulesViewer() {
+/** Remounted for each course, so a new course always opens on its first unfinished lesson. */
+export default function ModuleRoute() {
   const { moduleId } = useParams();
-  const navigate = useNavigate();
-  const [currentLessonIndex, setCurrentLessonIndex] = useState(0);
-  const { modules, updateLessonStatus } = useModules();
-  
-  // Find the current module based on moduleId
-  const currentModuleIndex = modules.findIndex(module => module.id === moduleId);
-  const moduleIndex = currentModuleIndex >= 0 ? currentModuleIndex : 0;
-  const currentModule = modules[moduleIndex];
-  
-  // Reset lesson index when module changes
-  useEffect(() => {
-    setCurrentLessonIndex(0);
-  }, [moduleId]);
+  return <ModuleViewer key={moduleId} moduleId={moduleId} />;
+}
 
-  // Function to mark lesson as completed when video is finished
-  const handleVideoComplete = () => {
-    if (currentModule && currentModule.lessons[currentLessonIndex]) {
-      const lessonId = currentModule.lessons[currentLessonIndex].id;
-      updateLessonStatus(currentModule.id, lessonId, true);
-    }
-  };
+function ModuleViewer({ moduleId }: { moduleId: string | undefined }) {
+  const { modules, finishLesson } = useModules();
+  const module = modules.find((m) => m.id === moduleId);
+  const [index, setIndex] = useState(() => Math.max(0, module?.lessons.findIndex((lesson) => !lesson.completed) ?? 0));
 
-  // Function to adapt modules for ModuleProgress component
-  const adaptModulesForProgress = (modules: Module[]) => {
-    return modules.map((module, index) => ({
-      id: index,
-      title: module.title,
-      description: module.description,
-      videoHash: module.lessons[0]?.videoUrl || '',
-      fallbackUrl: module.lessons[0]?.videoUrl || ''
-    }));
-  };
+  if (!module) return <Navigate to="/modules" replace />;
+  if (module.locked) return <Navigate to="/register" replace />;
 
-  const adaptedModules = adaptModulesForProgress(modules);
-
-  // No lessons or empty module check
-  if (!currentModule || !currentModule.lessons || currentModule.lessons.length === 0) {
-    return <div className="min-h-screen bg-[#0A192F] text-white p-8">Module not found or has no lessons.</div>;
-  }
-
-  // Current lesson
-  const currentLesson = currentModule.lessons[currentLessonIndex];
+  const lesson = module.lessons[index];
+  const last = index === module.lessons.length - 1;
+  const next = modules[modules.indexOf(module) + 1];
+  const button = 'inline-block px-4 py-2 rounded font-medium focus:outline-none focus:ring-2 focus:ring-cyan-300';
 
   return (
-    <div className="min-h-screen bg-[#0A192F]">
-      <main className="container mx-auto px-4 py-8">
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          <div className="lg:col-span-2">
-            <h1 className="text-2xl font-bold text-white mb-4">{currentModule.title}</h1>
-            <h2 className="text-xl text-cyan-400 mb-6">{currentLesson.title}</h2>
-            
-            <VideoPlayer 
-              videoHash={currentLesson.videoUrl}
-              fallbackUrl={currentLesson.videoUrl}
-              onComplete={handleVideoComplete}
-            />
-            
-            {/* Lesson navigation */}
-            <div className="mt-6 flex justify-between">
-              <button 
-                onClick={() => setCurrentLessonIndex(prev => Math.max(0, prev - 1))}
-                disabled={currentLessonIndex === 0}
-                className={`px-4 py-2 rounded ${currentLessonIndex === 0 ? 'bg-gray-600 text-gray-400' : 'bg-cyan-600 text-white hover:bg-cyan-700'}`}
-              >
-                Previous Lesson
-              </button>
-              
-              <button 
-                onClick={() => {
-                  // Mark current lesson as completed when moving to next lesson
-                  if (!currentLesson.completed) {
-                    updateLessonStatus(currentModule.id, currentLesson.id, true);
-                  }
-                  setCurrentLessonIndex(prev => Math.min(currentModule.lessons.length - 1, prev + 1));
-                }}
-                disabled={currentLessonIndex === currentModule.lessons.length - 1}
-                className={`px-4 py-2 rounded ${currentLessonIndex === currentModule.lessons.length - 1 ? 'bg-gray-600 text-gray-400' : 'bg-cyan-600 text-white hover:bg-cyan-700'}`}
-              >
-                Next Lesson
-              </button>
-            </div>
-          </div>
-          
-          <div className="bg-[#112A45] rounded-lg p-6">
-            {/* Lessons list for current module */}
-            <h2 className="text-xl font-bold text-white mb-4">Module Lessons</h2>
-            <div className="space-y-4 mb-8">
-              {currentModule.lessons.map((lesson, index) => (
-                <div 
-                  key={lesson.id}
-                  onClick={() => setCurrentLessonIndex(index)}
-                  className={`p-4 rounded-lg cursor-pointer flex items-center ${
-                    index === currentLessonIndex ? 'bg-cyan-900' : 'bg-[#1A3A5A] hover:bg-[#1E425F]'
-                  }`}
-                >
-                  <div className={`w-8 h-8 rounded-full flex items-center justify-center mr-3 ${
-                    lesson.completed ? 'bg-green-500' : 'bg-gray-600'
-                  }`}>
-                    {lesson.completed ? '✓' : index + 1}
-                  </div>
-                  <div className="flex-1">
-                    <h3 className="text-white font-medium">{lesson.title}</h3>
-                    <p className="text-gray-400 text-sm">{lesson.duration}</p>
-                  </div>
-                  {index === currentLessonIndex && (
-                    <div className="w-3 h-3 bg-cyan-400 rounded-full"></div>
-                  )}
-                </div>
-              ))}
-            </div>
-            
-            {/* Module navigation */}
-            <h3 className="text-lg font-medium text-white mb-3">Course Modules</h3>
-            <ModuleProgress 
-              modules={adaptedModules}
-              currentModule={moduleIndex}
-              setCurrentModule={(index) => navigate(`/module/${modules[index].id}`)}
-            />
-          </div>
+    <div className="container mx-auto px-4 py-8 grid grid-cols-1 lg:grid-cols-3 gap-8">
+      <article className="lg:col-span-2">
+        <p className="text-cyan-400">{module.title}</p>
+        <h1 className="text-3xl font-bold text-white mt-1 mb-6">{lesson.title}</h1>
+        <div className="space-y-5 text-lg leading-relaxed text-gray-200 max-w-prose">
+          {lesson.notes.map((note) => <p key={note}>{note}</p>)}
         </div>
-      </main>
+        <div className="mt-8 flex flex-wrap gap-3">
+          {!last && (
+            <button className={`${button} bg-cyan-700 text-white hover:bg-cyan-600`} onClick={() => { finishLesson(module.id, lesson.id); setIndex(index + 1); }}>
+              Done, next lesson
+            </button>
+          )}
+          {last && !lesson.completed && (
+            <button className={`${button} bg-cyan-700 text-white hover:bg-cyan-600`} onClick={() => finishLesson(module.id, lesson.id)}>
+              Finish the course
+            </button>
+          )}
+          {last && lesson.completed && (
+            <Link className={`${button} bg-cyan-700 text-white hover:bg-cyan-600`} to={next && !next.locked ? `/module/${next.id}` : '/modules'}>
+              {next && !next.locked ? `Next: ${next.title}` : 'All courses'}
+            </Link>
+          )}
+          {index > 0 && <button className={`${button} text-gray-200 hover:text-white`} onClick={() => setIndex(index - 1)}>Previous lesson</button>}
+        </div>
+      </article>
+      <nav aria-label="Lessons" className="space-y-3">
+        {module.lessons.map((item, i) => (
+          <button
+            key={item.id}
+            onClick={() => setIndex(i)}
+            aria-current={i === index ? 'step' : undefined}
+            className={`w-full text-left p-4 rounded-lg flex items-center gap-3 text-white focus:outline-none focus:ring-2 focus:ring-cyan-300 ${i === index ? 'bg-cyan-900' : 'bg-[#1A3A5A] hover:bg-[#1E425F]'}`}
+          >
+            <span className={`w-8 h-8 shrink-0 rounded-full grid place-items-center ${item.completed ? 'bg-green-700' : 'bg-gray-600'}`}>{item.completed ? '✓' : i + 1}</span>
+            {item.title}
+          </button>
+        ))}
+        <Link to="/modules" className="block pt-3 text-cyan-300 hover:text-cyan-200">All courses</Link>
+      </nav>
     </div>
   );
 }
-
-export default ModulesViewer;

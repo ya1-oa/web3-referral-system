@@ -1,61 +1,46 @@
-import { useState, Dispatch, SetStateAction } from 'react';
-import { getWalletClient, switchToPolygon } from '../lib/web3/contract';
-import { 
-  Settings, 
-  Users, 
-  Wallet,
-  BookOpen,
-  CreditCard,
-  LogOut,
-  User
-} from 'lucide-react';
+import { useState } from 'react';
+import { CreditCard, LogOut, Settings, User, Users, Wallet } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import type { Address } from 'viem';
+import { connect } from '../lib/web3/contract';
+import { reason, shortenAddress } from '../lib/web3/utils';
 
 interface WalletConnectProps {
-  onConnect: Dispatch<SetStateAction<string | null>>;
+  address: Address | null;
+  onConnect: (address: Address | null) => void;
 }
 
-export function WalletConnect({ onConnect }: WalletConnectProps) {
+const menuItems = [
+  { name: 'Membership', href: '/subscription', icon: CreditCard },
+  { name: 'Your network', href: '/referrals', icon: Users },
+  { name: 'Settings', href: '/settings', icon: Settings },
+];
+
+export function WalletConnect({ address, onConnect }: WalletConnectProps) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [address, setAddress] = useState<string | null>(null);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-
-  const menuItems = [
-    { name: 'My Modules', href: '/my-modules', icon: BookOpen },
-    { name: 'Subscription', href: '/subscription', icon: CreditCard },
-    { name: 'Referrals', href: `/referrals`, icon: Users },
-    { name: 'Settings', href: '/settings', icon: Settings },
-  ];
 
   const connectWallet = async () => {
     setLoading(true);
+    setError(null);
     try {
-      await window.ethereum.request({ method: 'eth_requestAccounts' });
-      await switchToPolygon();
-      
-      const walletClient = getWalletClient();
-      const [addr] = await walletClient.getAddresses();
-      setAddress(addr);
-      onConnect(addr);
-      setError(null);
-    } catch (err: any) {
-      setError(err.message || 'Failed to connect wallet');
+      onConnect(await connect());
+    } catch (err) {
+      setError(reason(err));
     } finally {
       setLoading(false);
     }
   };
-  if (loading) {
-    return <div className="absolute right-0 mt-2 w-48 px-4 py-2 text-sm text-gray-400 bg-[#1A365D] rounded-md shadow-lg">
-      Loading...
-      </div>
-  }
+
   return (
     <div className="relative">
       {address ? (
         <div>
           <button
             onClick={() => setIsMenuOpen(!isMenuOpen)}
+            aria-label="Your account"
+            aria-expanded={isMenuOpen}
             className="p-2 rounded-lg hover:bg-cyan-800/50 transition-colors focus:outline-none focus:ring-2 focus:ring-cyan-400"
           >
             <User className="w-6 h-6 text-gray-300" />
@@ -67,7 +52,7 @@ export function WalletConnect({ onConnect }: WalletConnectProps) {
               <div className="py-1" role="menu" aria-orientation="vertical">
                 {/* Wallet Address */}
                 <div className="px-4 py-2 text-sm text-gray-300 border-b border-cyan-900/50">
-                  {`${address.slice(0, 6)}...${address.slice(-4)}`}
+                  {shortenAddress(address)}
                 </div>
 
                 {/* Menu Items */}
@@ -90,7 +75,6 @@ export function WalletConnect({ onConnect }: WalletConnectProps) {
                 <button
                   className="w-full flex items-center px-4 py-2 text-sm text-red-400 hover:bg-cyan-800/50 transition-colors"
                   onClick={() => {
-                    setAddress(null);
                     onConnect(null);
                     setIsMenuOpen(false);
                   }}
